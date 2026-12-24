@@ -8,6 +8,9 @@ from sentinel.forensics import file_report, extract_strings, log_summary
 from sentinel.image_input import inspect_image
 from sentinel.memory import Memory
 from sentinel.policy import check_action
+from sentinel.reverse import analyze_bytes, hex_view
+from sentinel.dashboard import DASHBOARD_HTML
+import io, zipfile
 
 class TestPolicy(unittest.TestCase):
     rules = {"name": "demo", "in_scope": ["*.example.com"], "allowed_techniques": ["idor", "brute_force"],
@@ -76,6 +79,36 @@ class TestAgentImageBrowser(unittest.TestCase):
     def test_config_redacts_secrets(self):
         c = Config(openrouter_api_key="secret-value", api_token="token-value")
         self.assertNotIn("secret-value", str(c.redacted()))
+
+
+class TestReverseDashboard(unittest.TestCase):
+    def test_elf_and_hex(self):
+        elf = bytearray(64); elf[:4]=b"\x7fELF"; elf[4]=2; elf[5]=1
+        out = analyze_bytes(bytes(elf)+b"hello-string\x00", "a.elf")
+        self.assertIn("ELF", out["type"]); self.assertEqual(out["detail"]["class"],"64-bit")
+        self.assertIn("hello-string", out["strings"]["ascii"])
+        self.assertIn("00000000", hex_view(b"AB"))
+    def test_apk_zip(self):
+        buf=io.BytesIO()
+        with zipfile.ZipFile(buf,"w") as z:
+            z.writestr("AndroidManifest.xml", b"manifest"); z.writestr("classes.dex", b"dex\n035\x00")
+        out=analyze_bytes(buf.getvalue(),"app.apk")
+        self.assertIn("APK", out["detail"]["format"]); self.assertEqual(out["detail"]["dex_files"],["classes.dex"])
+    def test_pe_minimal(self):
+        data=bytearray(512); data[:2]=b"MZ"
+        import struct as st; st.pack_into("<I",data,0x3c,128); data[128:132]=b"PE\x00\x00"
+        st.pack_into("<HHIIIHH",data,132,0x8664,1,0,0,0,240,0)
+        st.pack_into("<H",data,152,0x20b)
+        data[152+240:152+248]=b".text\x00\x00\x00"
+        out=analyze_bytes(bytes(data),"a.exe")
+        self.assertEqual(out["detail"]["sections"][0]["name"],".text")
+    def test_dashboard_and_approval_queue(self):
+        for word in ("Chat","Policy","Crypto","Reverse","Memory","Approval","Config"):
+            self.assertIn(word,DASHBOARD_HTML)
+        g=ApprovalGate(); a=g.request("public_post","hi")
+        self.assertEqual(g.pending()[0]["action"],"public_post")
+        self.assertNotIn("token",g.pending()[0])
+        self.assertEqual(g.approve(a.id)["approval_token"],a.token)
 
 if __name__ == "__main__":
     unittest.main()

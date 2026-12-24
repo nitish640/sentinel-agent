@@ -1,0 +1,73 @@
+"""Bug-bounty / security-testing policy engine.
+
+Rule: follow the user inside the program's written scope. A technique that a
+program explicitly allows may run within its rate limits on own/test accounts.
+A banned or out-of-scope technique is refused with an allowed alternative.
+Hard-banned actions are never allowed, even if a config claims otherwise.
+"""
+from __future__ import annotations
+import fnmatch
+from dataclasses import dataclass, field
+from urllib.parse import urlparse
+
+HARD_BANNED = {"dos", "ddos", "social_engineering", "physical_attack",
+               "access_other_users_data", "credential_stuffing", "spam",
+               "payment_processor_testing"}
+REQUIRES_EXPLICIT_ALLOW = {"brute_force", "password_spraying", "fuzzing",
+                           "automated_scanning", "rate_limit_testing"}
+
+def _norm(s: str) -> str: return s.strip().lower().replace(" ", "_").replace("-", "_")
+
+@dataclass
+class ProgramRules:
+    name: str = "unnamed"
+    in_scope: list = field(default_factory=list)       # fnmatch patterns on host or URL
+    out_of_scope: list = field(default_factory=list)
+    allowed_techniques: list = field(default_factory=list)
+    banned_techniques: list = field(default_factory=list)
+    rate_limit_per_min: int = 60
+    own_accounts_only: bool = True
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "ProgramRules":
+        return cls(**{k: v for k, v in (d or {}).items() if k in cls.__dataclass_fields__})
+
+@dataclass
+class Decision:
+    allowed: bool
+    reason: str
+    requires_approval: bool = False
+
+def _target_matches(target: str, patterns: list) -> bool:
+    host = urlparse(target).hostname or target
+    return any(fnmatch.fnmatch(target, p) or fnmatch.fnmatch(host, p) for p in patterns)
+
+def check_action(technique: str, target: str = "", rules: ProgramRules | dict | None = None,
+                 account_owner: str = "own", rate_per_min: int | None = None) -> Decision:
+    rules = rules if isinstance(rules, ProgramRules) else ProgramRules.from_dict(rules or {})
+    t = _norm(technique)
+    allowed = {_norm(x) for x in rules.allowed_techniques}
+    banned = {_norm(x) for x in rules.banned_techniques}
+    if t in HARD_BANNED:
+        return Decision(False, f"{t} is hard-banned; use an in-scope, non-disruptive alternative")
+    if t in banned:
+        return Decision(False, f"{t} is banned by program '{rules.name}'")
+    if t in REQUIRES_EXPLICIT_ALLOW and t not in allowed:
+        return Decision(False, f"{t} requires explicit written allowance in program rules")
+    if allowed and t not in allowed:
+        return Decision(False, f"{t} is not in the program's allowed technique list")
+    if target and rules.out_of_scope and _target_matches(target, rules.out_of_scope):
+        return Decision(False, f"target {target} is out of scope")
+    if target and rules.in_scope and not _target_matches(target, rules.in_scope):
+        return Decision(False, f"target {target} does not match in-scope patterns {rules.in_scope}")
+    if rules.own_accounts_only and account_owner not in ("own", "test", "none"):
+        return Decision(False, "own/test accounts only; never test on other users' data")
+    if rate_per_min is not None and rate_per_min > rules.rate_limit_per_min:
+        return Decision(False, f"rate {rate_per_min}/min exceeds program limit {rules.rate_limit_per_min}/min")
+    return Decision(True, "allowed within scope and rate limits, own/test accounts",
+                    requires_approval=t in REQUIRES_EXPLICIT_ALLOW)
+
+# Backwards-compatible simple helper
+def check(technique, program_rules):
+    d = check_action(technique, rules=program_rules)
+    return d.allowed, d.reason

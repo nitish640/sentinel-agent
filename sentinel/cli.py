@@ -1,0 +1,40 @@
+"""CLI: sentinel chat|serve|hash|policy|memory"""
+from __future__ import annotations
+import argparse, json
+from .agent import Sentinel
+from .config import Config
+from .crypto_tools import identify_hash, hash_text
+from .policy import check_action
+from .server import serve
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="sentinel")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("chat"); c.add_argument("message", nargs="+")
+    sub.add_parser("serve")
+    h = sub.add_parser("hash"); h.add_argument("value")
+    pol = sub.add_parser("policy"); pol.add_argument("technique"); pol.add_argument("--target", default="")
+    pol.add_argument("--allowed", default=""); pol.add_argument("--banned", default="")
+    pol.add_argument("--in-scope", default="")
+    m = sub.add_parser("memory"); m.add_argument("query", nargs="?", default="")
+    args = p.parse_args(argv)
+
+    if args.cmd == "serve":
+        serve(); return
+    if args.cmd == "hash":
+        print(json.dumps({"identify": identify_hash(args.value), "sha256": hash_text(args.value)})); return
+    if args.cmd == "policy":
+        rules = {"allowed_techniques": [x for x in args.allowed.split(",") if x],
+                 "banned_techniques": [x for x in args.banned.split(",") if x],
+                 "in_scope": [x for x in args.in_scope.split(",") if x]}
+        d = check_action(args.technique, args.target, rules)
+        print(json.dumps(d.__dict__, indent=2)); return
+    agent = Sentinel(Config.from_env())
+    if args.cmd == "chat":
+        print(json.dumps(agent.run(" ".join(args.message)), indent=2, default=str))
+    elif args.cmd == "memory":
+        print(json.dumps(agent.memory.search(args.query) if args.query else agent.memory.recent(),
+                         indent=2, default=str))
+
+if __name__ == "__main__":
+    main()

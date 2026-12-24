@@ -1,10 +1,11 @@
-"""CLI: sentinel chat|serve|hash|policy|memory"""
+"""CLI: sentinel chat|serve|hash|policy|memory|reverse"""
 from __future__ import annotations
 import argparse, json
 from .agent import Sentinel
 from .config import Config
 from .crypto_tools import identify_hash, hash_text
 from .policy import check_action
+from .reverse import analyze_file
 from .server import serve
 
 def main(argv=None):
@@ -16,6 +17,7 @@ def main(argv=None):
     pol = sub.add_parser("policy"); pol.add_argument("technique"); pol.add_argument("--target", default="")
     pol.add_argument("--allowed", default=""); pol.add_argument("--banned", default="")
     pol.add_argument("--in-scope", default="")
+    r = sub.add_parser("reverse"); r.add_argument("path")
     m = sub.add_parser("memory"); m.add_argument("query", nargs="?", default="")
     args = p.parse_args(argv)
 
@@ -29,6 +31,8 @@ def main(argv=None):
                  "in_scope": [x for x in args.in_scope.split(",") if x]}
         d = check_action(args.technique, args.target, rules)
         print(json.dumps(d.__dict__, indent=2)); return
+    if args.cmd == "reverse":
+        print(json.dumps(analyze_file(args.path), indent=2, default=str)); return
     agent = Sentinel(Config.from_env())
     if args.cmd == "chat":
         print(json.dumps(agent.run(" ".join(args.message)), indent=2, default=str))

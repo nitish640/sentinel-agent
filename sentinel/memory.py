@@ -37,6 +37,10 @@ class Memory:
         r = self.con.execute("SELECT value FROM facts WHERE key=?", (key,)).fetchone()
         return r["value"] if r else None
 
+    def facts(self, limit: int = 100) -> list[dict]:
+        rows = self.con.execute("SELECT key,value,ts FROM facts ORDER BY ts DESC LIMIT ?", (limit,)).fetchall()
+        return [dict(r) for r in rows]
+
     def forget(self, query: str) -> int:
         cur = self.con.execute("DELETE FROM messages WHERE content LIKE ?", (f"%{query}%",))
         self.con.commit(); return cur.rowcount

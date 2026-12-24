@@ -4,7 +4,7 @@ Open-source personal AI agent you run on your own laptop or VPS — your data,
 your keys, your rules. Voice, chat and image input; long-term memory; browser
 tool; and a policy engine for authorised security / bug-bounty work.
 
-> Status: v0.1.0 — working core, zero-dependency. Optional browser/voice extras.
+> Status: v0.2.0 — working core + dashboard + reverse engineering, zero-dependency. Optional browser/voice extras.
 
 ## Why
 Cloud agents hold your memory and keys. Sentinel runs where you put it:
@@ -24,6 +24,14 @@ local SQLite memory, model keys from environment only, no telemetry, MIT licence
 - **Crypto & forensics** — hash identification, SHA/HMAC, base64/32/hex/url/rot13,
   XOR with your key, JWT decode (unverified, labelled), file hash/magic/entropy,
   strings extraction, log summary.
+- **Web dashboard** — single page at `/` (no CDN/external assets) to manage and
+  execute everything: chat, policy check, crypto, reverse/forensics file
+  analysis, memory, approval queue, redacted config. Token kept in
+  sessionStorage only.
+- **Reverse engineering** — static, read-only inspection of samples you own or
+  are authorised to analyse (never executed): file type/magic, hashes, entropy,
+  ASCII/UTF-16 strings, hex view, PE sections/imports, ELF header/sections,
+  APK/ZIP entries/DEX/native libs/certificates. 20 MB max.
 - **Approval gates** — public posts, external sends, financial, account changes,
   report submission and destructive actions need one-time expiring user approval.
 
@@ -34,7 +42,8 @@ python3 -m sentinel chat "recall city"
 python3 -m sentinel hash hello
 python3 -m sentinel policy brute_force --target https://api.example.com/login \
   --allowed idor,brute_force --in-scope '*.example.com'
-python3 -m sentinel serve        # http://127.0.0.1:8000/health
+python3 -m sentinel reverse ./sample.apk
+python3 -m sentinel serve        # dashboard http://127.0.0.1:8000/
 ```
 
 ## Docker / VPS
@@ -59,10 +68,14 @@ For remote access put HTTPS reverse proxy in front and keep the API token set.
 | `SENTINEL_DB_PATH` | `data/sentinel.db` | SQLite memory |
 
 ## HTTP API
-`GET /health` · `GET /config` (redacted) · `GET /memory/recent`
+`GET /` dashboard · `GET /health` · `GET /config` (redacted) · `GET /api/tools`
+`GET /memory/recent` · `GET /memory/facts` · `GET /approvals`
 `POST /chat {message, technique?, target?, program_rules?, action?, approval_token?}`
 `POST /policy/check {technique, target, program_rules}`
-`POST /crypto/identify-hash {value}`
+`POST /crypto/run {op: identify-hash|hash|encode|decode|jwt, value, scheme?}`
+`POST /reverse/analyze {filename, data_base64}` (also `/forensics/analyze`)
+`POST /memory/fact {key,value}` · `POST /memory/search {query}`
+`POST /approvals/request|approve|reject`
 
 ## Optional extras
 ```bash
@@ -76,7 +89,7 @@ python3 -m unittest discover -s tests -v   # or: pytest -q
 ```
 
 ## Roadmap
-v0.2 streaming chat UI + WhatsApp/Telegram gateway · v0.3 plugin/skills system,
+v0.3 streaming chat UI + WhatsApp/Telegram gateway · v0.3 plugin/skills system,
 recon + report-draft tools · v1.0 signed releases, plugin marketplace.
 
 ## Licence

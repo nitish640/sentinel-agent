@@ -1,0 +1,81 @@
+import base64, pathlib, struct, tempfile, os, unittest
+from sentinel.agent import Sentinel
+from sentinel.approval import ApprovalGate
+from sentinel.browser_tool import BrowserTool, validate_url
+from sentinel.config import Config
+from sentinel.crypto_tools import identify_hash, encode, decode, xor_crypt, jwt_decode, hash_text
+from sentinel.forensics import file_report, extract_strings, log_summary
+from sentinel.image_input import inspect_image
+from sentinel.memory import Memory
+from sentinel.policy import check_action
+
+class TestPolicy(unittest.TestCase):
+    rules = {"name": "demo", "in_scope": ["*.example.com"], "allowed_techniques": ["idor", "brute_force"],
+             "banned_techniques": ["spam"], "rate_limit_per_min": 60}
+    def test_allowed_in_scope(self):
+        self.assertTrue(check_action("idor", "https://api.example.com/x", self.rules).allowed)
+    def test_explicit_brute_force_allowed_with_approval(self):
+        d = check_action("brute_force", "https://api.example.com/login", self.rules, rate_per_min=10)
+        self.assertTrue(d.allowed); self.assertTrue(d.requires_approval)
+    def test_brute_force_without_explicit_allow_blocked(self):
+        self.assertFalse(check_action("brute_force", rules={"allowed_techniques": ["idor"]}).allowed)
+    def test_out_of_scope_and_banned_and_hard_banned(self):
+        self.assertFalse(check_action("idor", "https://evil.test/", self.rules).allowed)
+        self.assertFalse(check_action("spam", rules=self.rules).allowed)
+        self.assertFalse(check_action("dos", rules={"allowed_techniques": ["dos"]}).allowed)
+    def test_other_user_and_rate(self):
+        self.assertFalse(check_action("idor", "https://api.example.com", self.rules, account_owner="other").allowed)
+        self.assertFalse(check_action("idor", "https://api.example.com", self.rules, rate_per_min=999).allowed)
+
+class TestMemoryApproval(unittest.TestCase):
+    def test_memory(self):
+        m = Memory(":memory:"); m.add_message("user", "hello world"); m.set_fact("city", "Exampletown")
+        self.assertEqual(m.get_fact("city"), "Exampletown"); self.assertEqual(len(m.search("hello")), 1)
+        self.assertEqual(m.forget("hello"), 1)
+    def test_approval_one_time(self):
+        g = ApprovalGate(); a = g.request("submit_report", "x")
+        self.assertTrue(g.consume(a.token, "submit_report"))
+        self.assertFalse(g.consume(a.token, "submit_report"))
+
+class TestCryptoForensics(unittest.TestCase):
+    def test_hash_and_codecs(self):
+        self.assertEqual(identify_hash(hash_text("x")), "SHA256")
+        for scheme in ("base64", "base32", "hex", "url", "rot13"):
+            self.assertEqual(decode(encode("hello world", scheme), scheme), "hello world")
+        self.assertEqual(xor_crypt(xor_crypt(b"secret", b"k"), b"k"), b"secret")
+    def test_jwt_unverified(self):
+        def p(obj):
+            import json; return base64.urlsafe_b64encode(json.dumps(obj).encode()).decode().rstrip("=")
+        out = jwt_decode(f"{p({'alg':'none'})}.{p({'sub':'1'})}.sig")
+        self.assertFalse(out["verified"]); self.assertEqual(out["payload"]["sub"], "1")
+    def test_forensics(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "a.log")
+            pathlib.Path(path).write_text('1.2.3.4 - "GET / HTTP/1.1" 200 10\nhello-string\n')
+            self.assertEqual(log_summary(path)["status_codes"], {"200": 1})
+            self.assertIn("hello-string", extract_strings(path))
+            self.assertEqual(len(file_report(path)["sha256"]), 64)
+
+class TestAgentImageBrowser(unittest.TestCase):
+    def test_agent_tools_and_gate(self):
+        agent = Sentinel(Config(db_path=":memory:"))
+        self.assertEqual(agent.run("remember city=Exampletown")["status"], "ok")
+        self.assertEqual(agent.run("recall city")["output"], "Exampletown")
+        gated = agent.run("post it", action="public_post")
+        self.assertEqual(gated["status"], "approval_required")
+        ok = agent.run("post it", action="public_post", approval_token=gated["approval_token"])
+        self.assertEqual(ok["status"], "ok")
+        blocked = agent.run("test", technique="dos", program_rules={})
+        self.assertEqual(blocked["status"], "blocked_by_policy")
+    def test_image_and_browser_validation(self):
+        png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8 + struct.pack(">II", 10, 20)
+        self.assertEqual(inspect_image(png)["width"], 10)
+        with self.assertRaises(ValueError): validate_url("http://127.0.0.1/admin")
+        with self.assertRaises(ValueError): validate_url("file:///etc/passwd")
+        self.assertEqual(BrowserTool(False).fetch_text("https://example.com")["status"], "disabled")
+    def test_config_redacts_secrets(self):
+        c = Config(openrouter_api_key="secret-value", api_token="token-value")
+        self.assertNotIn("secret-value", str(c.redacted()))
+
+if __name__ == "__main__":
+    unittest.main()

@@ -109,6 +109,15 @@ class TestReverseDashboard(unittest.TestCase):
         self.assertEqual(g.pending()[0]["action"],"public_post")
         self.assertNotIn("token",g.pending()[0])
         self.assertEqual(g.approve(a.id)["approval_token"],a.token)
+    def test_pending_count_excludes_expired_and_used(self):
+        g=ApprovalGate(ttl_seconds=900)
+        self.assertEqual(g.pending_count(),0)
+        a=g.request("public_post","hi"); g.request("financial","x")
+        self.assertEqual(g.pending_count(),2)
+        self.assertEqual(g.pending_count(),len(g.pending()))
+        a.expires=0  # expired entries neither count nor linger
+        self.assertEqual(g.pending_count(),1)
+        self.assertEqual(len(g.pending()),1)
 
 if __name__ == "__main__":
     unittest.main()

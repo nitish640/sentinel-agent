@@ -38,6 +38,7 @@ def make_handler(agent: Sentinel, config: Config):
             if path == "/api/tools": return self._send(200, {"tools": TOOLS})
             if path == "/memory/recent": return self._send(200, agent.memory.recent())
             if path == "/memory/facts": return self._send(200, agent.memory.facts())
+            if path == "/approvals/count": return self._send(200, {"count": agent.gate.pending_count()})
             if path == "/approvals": return self._send(200, {"pending": agent.gate.pending()})
             self._send(404, {"error": "not found"})
         def do_POST(self):

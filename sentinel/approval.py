@@ -33,6 +33,20 @@ class ApprovalGate:
                  "expires_in_seconds": max(0, int(a.expires-now))}
                 for a in self._pending.values() if not a.used and a.expires > now]
 
+    def pending_count(self) -> int:
+        """Count live approvals without exposing ids, actions or details.
+
+        For badge/polling use: a dashboard that only needs the number
+        should not have to fetch (or receive) the full pending list.
+        Expired/used entries are pruned so the store cannot grow stale.
+        """
+        now = time.time()
+        live = [t for t, a in self._pending.items()
+                if not a.used and a.expires > now]
+        for token in set(self._pending) - set(live):
+            del self._pending[token]
+        return len(live)
+
     def approve(self, approval_id: str) -> dict | None:
         """Dashboard approval: returns the one-time token to the approving user."""
         for a in self._pending.values():

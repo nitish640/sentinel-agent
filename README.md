@@ -69,7 +69,7 @@ For remote access put HTTPS reverse proxy in front and keep the API token set.
 
 ## HTTP API
 `GET /` dashboard · `GET /health` · `GET /config` (redacted) · `GET /api/tools`
-`GET /memory/recent` · `GET /memory/facts` · `GET /approvals`
+`GET /memory/recent` · `GET /memory/facts` · `GET /approvals` · `GET /approvals/count` (badge polling: count only, no ids/details)
 `POST /chat {message, technique?, target?, program_rules?, action?, approval_token?}`
 `POST /policy/check {technique, target, program_rules}`
 `POST /crypto/run {op: identify-hash|hash|encode|decode|jwt, value, scheme?}`

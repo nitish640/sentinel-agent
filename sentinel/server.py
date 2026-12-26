@@ -43,12 +43,18 @@ def make_handler(agent: Sentinel, config: Config):
             self._send(404, {"error": "not found"})
         def do_POST(self):
             if not self._authed(): return self._send(401, {"error": "unauthorized"})
-            length = int(self.headers.get("Content-Length", 0))
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+            except (TypeError, ValueError):
+                return self._send(400, {"error": "invalid Content-Length"})
+            if length < 0: return self._send(400, {"error": "invalid Content-Length"})
             if length > MAX_BODY: return self._send(413, {"error": "body too large"})
             try:
                 data = json.loads(self.rfile.read(length) or b"{}")
             except json.JSONDecodeError:
                 return self._send(400, {"error": "invalid JSON"})
+            if not isinstance(data, dict):
+                return self._send(400, {"error": "JSON object required"})
             try:
                 return self._route(data)
             except ValueError as e:

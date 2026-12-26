@@ -1,4 +1,5 @@
-import base64, pathlib, struct, tempfile, os, unittest
+import base64, http.client, json, pathlib, struct, tempfile, threading, os, unittest
+from http.server import HTTPServer
 from sentinel.agent import Sentinel
 from sentinel.approval import ApprovalGate
 from sentinel.browser_tool import BrowserTool, validate_url
@@ -10,6 +11,7 @@ from sentinel.memory import Memory
 from sentinel.policy import check_action
 from sentinel.reverse import analyze_bytes, hex_view
 from sentinel.dashboard import DASHBOARD_HTML
+from sentinel.server import make_handler
 import io, zipfile
 
 class TestPolicy(unittest.TestCase):
@@ -118,6 +120,35 @@ class TestReverseDashboard(unittest.TestCase):
         a.expires=0  # expired entries neither count nor linger
         self.assertEqual(g.pending_count(),1)
         self.assertEqual(len(g.pending()),1)
+
+class TestServerHardening(unittest.TestCase):
+    def test_malformed_post_bodies_get_400_not_a_dropped_connection(self):
+        config = Config(db_path=":memory:")
+        server = HTTPServer(("127.0.0.1", 0), make_handler(Sentinel(config), config))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            port = server.server_address[1]
+            def post(body, headers=None):
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn.request("POST", "/chat", body=body,
+                             headers=headers or {"Content-Type": "application/json"})
+                resp = conn.getresponse(); payload = json.loads(resp.read()); conn.close()
+                return resp.status, payload
+            # Non-object JSON used to crash the handler (data.get on a list).
+            self.assertEqual(post(b'["not", "an", "object"]')[0], 400)
+            self.assertEqual(post(b'"just a string"')[0], 400)
+            self.assertEqual(post(b"{not json")[0], 400)
+            # A bogus Content-Length used to raise out of do_POST.
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.putrequest("POST", "/chat"); conn.putheader("Content-Length", "banana")
+            conn.endheaders()
+            self.assertEqual(conn.getresponse().status, 400); conn.close()
+            # ...and a well-formed request still works afterwards.
+            status, payload = post(b'{"message": "hash hello"}')
+            self.assertEqual(status, 200); self.assertEqual(payload["status"], "ok")
+        finally:
+            server.shutdown(); server.server_close(); thread.join(timeout=5)
 
 if __name__ == "__main__":
     unittest.main()

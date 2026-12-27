@@ -150,5 +150,43 @@ class TestServerHardening(unittest.TestCase):
         finally:
             server.shutdown(); server.server_close(); thread.join(timeout=5)
 
+    def test_wrong_typed_fields_get_400_not_a_dropped_connection(self):
+        config = Config(db_path=":memory:")
+        server = HTTPServer(("127.0.0.1", 0), make_handler(Sentinel(config), config))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            port = server.server_address[1]
+            def post(path, obj):
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn.request("POST", path, body=json.dumps(obj),
+                             headers={"Content-Type": "application/json"})
+                resp = conn.getresponse(); payload = json.loads(resp.read()); conn.close()
+                return resp.status, payload
+            # Wrong-typed fields used to raise AttributeError/TypeError/
+            # KeyError out of the handler and drop the connection.
+            for path, obj in [
+                ("/chat", {"message": 123}),
+                ("/chat", {"message": "hi", "program_rules": ["not", "a", "dict"]}),
+                ("/policy/check", {"technique": "idor", "rate_per_min": "fast"}),
+                ("/policy/check", {"technique": "idor",
+                                   "program_rules": {"allowed_techniques": [123]}}),
+                ("/crypto/run", {"op": "hash", "value": 123}),
+                ("/crypto/run", {"op": "encode", "value": "hi", "scheme": "bogus"}),
+                ("/reverse/analyze", {"data_base64": 123}),
+                ("/memory/fact", {"key": ["k"], "value": "v"}),
+                ("/approvals/approve", {"id": 123}),
+            ]:
+                status, payload = post(path, obj)
+                self.assertEqual(status, 400, (path, obj, payload))
+                self.assertIn("error", payload)
+            # Nulls still mean "absent", and well-formed requests still work.
+            status, payload = post("/chat", {"message": "hash hello", "technique": None})
+            self.assertEqual(status, 200); self.assertEqual(payload["status"], "ok")
+            status, payload = post("/crypto/run", {"op": "encode", "value": "hi"})
+            self.assertEqual(status, 200); self.assertEqual(payload["result"], "aGk=")
+        finally:
+            server.shutdown(); server.server_close(); thread.join(timeout=5)
+
 if __name__ == "__main__":
     unittest.main()

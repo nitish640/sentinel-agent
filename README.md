@@ -76,6 +76,8 @@ For remote access put HTTPS reverse proxy in front and keep the API token set.
 `POST /reverse/analyze {filename, data_base64}` (also `/forensics/analyze`)
 `POST /memory/fact {key,value}` · `POST /memory/search {query}`
 `POST /approvals/request|approve|reject`
+Malformed JSON, non-object bodies and wrong-typed fields get `400 {"error": ...}`
+(never a dropped connection); `null` means the field is absent.
 
 ## Optional extras
 ```bash

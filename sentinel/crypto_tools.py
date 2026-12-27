@@ -21,8 +21,10 @@ def hmac_text(text: str, key: str, algo: str = "sha256") -> str:
 
 def encode(text: str, scheme: str) -> str:
     b = text.encode()
-    return {"base64": base64.b64encode(b).decode(), "base32": base64.b32encode(b).decode(),
-            "hex": b.hex(), "url": urllib.parse.quote(text), "rot13": codecs.encode(text, "rot13")}[scheme]
+    out = {"base64": base64.b64encode(b).decode(), "base32": base64.b32encode(b).decode(),
+           "hex": b.hex(), "url": urllib.parse.quote(text), "rot13": codecs.encode(text, "rot13")}
+    if scheme not in out: raise ValueError(f"unknown scheme {scheme}")
+    return out[scheme]
 
 def decode(text: str, scheme: str) -> str:
     if scheme == "base64": return base64.b64decode(text, validate=True).decode(errors="replace")

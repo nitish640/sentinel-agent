@@ -13,6 +13,27 @@ from .reverse import analyze_bytes, MAX_SAMPLE
 MAX_BODY = 30_000_000  # base64 sample uploads (20 MB raw max, checked again)
 TOOLS = ["chat","policy","crypto","forensics","reverse","memory","approvals","browser","voice","image"]
 
+def _str_field(data: dict, key: str, default: str = "") -> str:
+    """String field or a clean 400: wrong-typed JSON (message=123) must
+    not crash the handler downstream with AttributeError/TypeError."""
+    value = data.get(key, default)
+    if value is None: return default
+    if not isinstance(value, str): raise ValueError(f"{key} must be a string")
+    return value
+
+def _rules_field(data: dict) -> dict | None:
+    value = data.get("program_rules")
+    if value is not None and not isinstance(value, dict):
+        raise ValueError("program_rules must be an object")
+    return value
+
+def _rate_field(data: dict):
+    value = data.get("rate_per_min")
+    if value is not None and (isinstance(value, bool)
+                              or not isinstance(value, (int, float))):
+        raise ValueError("rate_per_min must be a number")
+    return value
+
 def make_handler(agent: Sentinel, config: Config):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a): pass
@@ -62,19 +83,19 @@ def make_handler(agent: Sentinel, config: Config):
         def _route(self, data):
             path = self.path.split("?")[0]
             if path == "/chat":
-                return self._send(200, agent.run(data.get("message", ""),
-                    program_rules=data.get("program_rules"), technique=data.get("technique"),
-                    target=data.get("target", ""), action=data.get("action", ""),
-                    approval_token=data.get("approval_token", "")))
+                return self._send(200, agent.run(_str_field(data, "message"),
+                    program_rules=_rules_field(data), technique=_str_field(data, "technique") or None,
+                    target=_str_field(data, "target"), action=_str_field(data, "action"),
+                    approval_token=_str_field(data, "approval_token")))
             if path == "/policy/check":
-                d = check_action(data.get("technique", ""), data.get("target", ""),
-                                 data.get("program_rules"), data.get("account_owner", "own"),
-                                 data.get("rate_per_min"))
+                d = check_action(_str_field(data, "technique"), _str_field(data, "target"),
+                                 _rules_field(data), _str_field(data, "account_owner", "own"),
+                                 _rate_field(data))
                 return self._send(200, d.__dict__)
             if path == "/crypto/identify-hash":
-                return self._send(200, {"type": identify_hash(data.get("value", ""))})
+                return self._send(200, {"type": identify_hash(_str_field(data, "value"))})
             if path == "/crypto/run":
-                op, value, scheme = data.get("op",""), data.get("value",""), data.get("scheme","base64")
+                op = _str_field(data, "op"); value = _str_field(data, "value"); scheme = _str_field(data, "scheme", "base64")
                 if op == "identify-hash": out = {"type": identify_hash(value)}
                 elif op == "hash": out = {"sha256": hash_text(value)}
                 elif op == "encode": out = {"result": encode(value, scheme)}
@@ -83,22 +104,22 @@ def make_handler(agent: Sentinel, config: Config):
                 else: raise ValueError(f"unknown crypto op {op}")
                 return self._send(200, out)
             if path in ("/reverse/analyze", "/forensics/analyze"):
-                raw = base64.b64decode(data.get("data_base64",""), validate=True)
+                raw = base64.b64decode(_str_field(data, "data_base64"), validate=True)
                 if len(raw) > MAX_SAMPLE: raise ValueError("sample too large (20 MB max)")
-                return self._send(200, analyze_bytes(raw, data.get("filename","sample")))
+                return self._send(200, analyze_bytes(raw, _str_field(data, "filename", "sample")))
             if path == "/memory/fact":
-                agent.memory.set_fact(data.get("key",""), data.get("value",""))
-                return self._send(200, {"stored": data.get("key","")})
+                key = _str_field(data, "key"); agent.memory.set_fact(key, _str_field(data, "value"))
+                return self._send(200, {"stored": key})
             if path == "/memory/search":
-                return self._send(200, agent.memory.search(data.get("query","")))
+                return self._send(200, agent.memory.search(_str_field(data, "query")))
             if path == "/approvals/request":
-                a = agent.gate.request(data.get("action",""), data.get("detail",""))
+                a = agent.gate.request(_str_field(data, "action"), _str_field(data, "detail"))
                 return self._send(200, {"id": a.id, "action": a.action, "status": "pending"})
             if path == "/approvals/approve":
-                out = agent.gate.approve(data.get("id",""))
+                out = agent.gate.approve(_str_field(data, "id"))
                 return self._send(200 if out else 404, out or {"error": "not found or expired"})
             if path == "/approvals/reject":
-                ok = agent.gate.reject(data.get("id",""))
+                ok = agent.gate.reject(_str_field(data, "id"))
                 return self._send(200 if ok else 404, {"rejected": ok})
             self._send(404, {"error": "not found"})
     return Handler

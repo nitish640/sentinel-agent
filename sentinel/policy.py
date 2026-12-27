@@ -30,7 +30,21 @@ class ProgramRules:
 
     @classmethod
     def from_dict(cls, d: dict) -> "ProgramRules":
-        return cls(**{k: v for k, v in (d or {}).items() if k in cls.__dataclass_fields__})
+        fields = {k: v for k, v in (d or {}).items() if k in cls.__dataclass_fields__}
+        for key in ("in_scope", "out_of_scope", "allowed_techniques", "banned_techniques"):
+            value = fields.get(key)
+            if value is not None and (not isinstance(value, list)
+                                      or not all(isinstance(x, str) for x in value)):
+                raise ValueError(f"program_rules.{key} must be a list of strings")
+        if "name" in fields and not isinstance(fields["name"], str):
+            raise ValueError("program_rules.name must be a string")
+        rate = fields.get("rate_limit_per_min")
+        if rate is not None and (isinstance(rate, bool)
+                                 or not isinstance(rate, (int, float))):
+            raise ValueError("program_rules.rate_limit_per_min must be a number")
+        if "own_accounts_only" in fields and not isinstance(fields["own_accounts_only"], bool):
+            raise ValueError("program_rules.own_accounts_only must be a boolean")
+        return cls(**fields)
 
 @dataclass
 class Decision:

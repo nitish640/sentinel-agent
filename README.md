@@ -13,7 +13,9 @@ local SQLite memory, model keys from environment only, no telemetry, MIT licence
 ## Features
 - **Chat + voice + image interfaces** — text CLI/HTTP now; voice via optional
   `faster-whisper`/`pyttsx3`; image validation/inspection before vision models.
-- **Memory** — SQLite messages + facts, search, forget. Delete `data/` = forget all.
+- **Memory** — SQLite messages + facts, literal substring search/forget
+  (`%`/`_` in a query are plain characters, never delete-all wildcards).
+  Delete `data/` = forget all.
 - **Model router** — OpenRouter (cloud) or Ollama (fully local), or none (tool-only mode).
 - **Browser tool** — Playwright (optional, off by default), SSRF-guarded URL validation.
 - **Bug-bounty policy engine** — checks program scope patterns, allowed/banned

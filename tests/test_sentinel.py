@@ -37,6 +37,21 @@ class TestMemoryApproval(unittest.TestCase):
         m = Memory(":memory:"); m.add_message("user", "hello world"); m.set_fact("city", "Exampletown")
         self.assertEqual(m.get_fact("city"), "Exampletown"); self.assertEqual(len(m.search("hello")), 1)
         self.assertEqual(m.forget("hello"), 1)
+    def test_memory_wildcards_are_literal_not_delete_all(self):
+        m = Memory(":memory:")
+        for text in ("100% sure", "plain note", "a_b", "axb", r"back\slash"):
+            m.add_message("user", text)
+        # '%' and '_' are literal characters, not LIKE wildcards.
+        self.assertEqual([r["content"] for r in m.search("%")], ["100% sure"])
+        self.assertEqual([r["content"] for r in m.search("a_b")], ["a_b"])
+        self.assertEqual([r["content"] for r in m.search(r"back\slash")], [r"back\slash"])
+        # forget('%') used to delete every message; empty forget wiped all too.
+        self.assertEqual(m.forget(""), 0)
+        self.assertEqual(m.forget("%"), 1)
+        self.assertEqual(len(m.recent()), 4)
+        self.assertEqual(m.forget("a_b"), 1)
+        self.assertEqual([r["content"] for r in m.search("ax")], ["axb"])
+
     def test_approval_one_time(self):
         g = ApprovalGate(); a = g.request("submit_report", "x")
         self.assertTrue(g.consume(a.token, "submit_report"))

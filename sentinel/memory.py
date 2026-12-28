@@ -3,6 +3,13 @@ from __future__ import annotations
 import os, sqlite3, time
 from pathlib import Path
 
+def _like_pattern(query: str) -> str:
+    """Substring pattern with LIKE wildcards escaped: a user searching or
+    forgetting '%' or '_' means those characters literally. Unescaped,
+    forget('%') matched -- and deleted -- every stored message."""
+    escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
 class Memory:
     def __init__(self, db_path: str = "data/sentinel.db"):
         self.db_path = db_path
@@ -25,8 +32,8 @@ class Memory:
         return [dict(r) for r in reversed(rows)]
 
     def search(self, query: str, limit: int = 20) -> list[dict]:
-        rows = self.con.execute("SELECT * FROM messages WHERE content LIKE ? ORDER BY id DESC LIMIT ?",
-                                (f"%{query}%", limit)).fetchall()
+        rows = self.con.execute("SELECT * FROM messages WHERE content LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT ?",
+                                (_like_pattern(query), limit)).fetchall()
         return [dict(r) for r in rows]
 
     def set_fact(self, key: str, value: str) -> None:
@@ -42,7 +49,9 @@ class Memory:
         return [dict(r) for r in rows]
 
     def forget(self, query: str) -> int:
-        cur = self.con.execute("DELETE FROM messages WHERE content LIKE ?", (f"%{query}%",))
+        if not query: return 0  # an empty query must never wipe all memory
+        cur = self.con.execute("DELETE FROM messages WHERE content LIKE ? ESCAPE '\\'",
+                               (_like_pattern(query),))
         self.con.commit(); return cur.rowcount
 
     def close(self): self.con.close()

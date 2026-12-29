@@ -17,7 +17,9 @@ local SQLite memory, model keys from environment only, no telemetry, MIT licence
   (`%`/`_` in a query are plain characters, never delete-all wildcards).
   Delete `data/` = forget all.
 - **Model router** — OpenRouter (cloud) or Ollama (fully local), or none (tool-only mode).
-- **Browser tool** — Playwright (optional, off by default), SSRF-guarded URL validation.
+- **Browser tool** — Playwright (optional, off by default), SSRF-guarded URL
+  validation (encoded loopback/metadata forms like `2130706433`, `0x7f000001`,
+  `0177.0.0.1`, `127.1` and `*.localhost` are blocked, not just literal IPs).
 - **Bug-bounty policy engine** — checks program scope patterns, allowed/banned
   techniques, rate limits, own/test accounts. A technique a program *explicitly*
   allows (e.g. brute force) may run within limits with approval; banned or

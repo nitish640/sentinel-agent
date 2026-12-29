@@ -93,6 +93,20 @@ class TestAgentImageBrowser(unittest.TestCase):
         with self.assertRaises(ValueError): validate_url("http://127.0.0.1/admin")
         with self.assertRaises(ValueError): validate_url("file:///etc/passwd")
         self.assertEqual(BrowserTool(False).fetch_text("https://example.com")["status"], "disabled")
+    def test_browser_blocks_encoded_loopback_and_metadata(self):
+        # Chromium decodes these to loopback/metadata even though they are
+        # not literal IPs: decimal, hex, octal, short form, %-encoding,
+        # trailing-dot and *.localhost names used to slip past validate_url.
+        for url in ("http://2130706433/admin", "http://0x7f000001/admin",
+                    "http://0177.0.0.1/admin", "http://127.1/admin",
+                    "http://%31%32%37.0.0.1/admin", "http://localhost./admin",
+                    "http://foo.localhost/admin", "http://2852039166/",
+                    "http://0x0a000005/admin"):
+            with self.assertRaises(ValueError, msg=url): validate_url(url)
+        # Public targets, encoded or not, and numeric subdomains stay allowed.
+        for url in ("https://example.com/", "http://0x08080808/",
+                    "https://123.example.com/"):
+            self.assertEqual(validate_url(url), url)
     def test_config_redacts_secrets(self):
         c = Config(openrouter_api_key="secret-value", api_token="token-value")
         self.assertNotIn("secret-value", str(c.redacted()))

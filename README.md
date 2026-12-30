@@ -20,7 +20,9 @@ local SQLite memory, model keys from environment only, no telemetry, MIT licence
 - **Browser tool** — Playwright (optional, off by default), SSRF-guarded URL
   validation (encoded loopback/metadata forms like `2130706433`, `0x7f000001`,
   `0177.0.0.1`, `127.1` and `*.localhost` are blocked, not just literal IPs).
-- **Bug-bounty policy engine** — checks program scope patterns, allowed/banned
+- **Bug-bounty policy engine** — checks program scope patterns (matched
+  against the target host, never a name borrowed from its path/query/fragment;
+  trailing-dot/`%`-encoded host spellings count as the same host), allowed/banned
   techniques, rate limits, own/test accounts. A technique a program *explicitly*
   allows (e.g. brute force) may run within limits with approval; banned or
   out-of-scope techniques are refused. Hard-banned: DoS, social engineering,

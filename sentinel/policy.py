@@ -8,7 +8,7 @@ Hard-banned actions are never allowed, even if a config claims otherwise.
 from __future__ import annotations
 import fnmatch
 from dataclasses import dataclass, field
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 HARD_BANNED = {"dos", "ddos", "social_engineering", "physical_attack",
                "access_other_users_data", "credential_stuffing", "spam",
@@ -52,9 +52,41 @@ class Decision:
     reason: str
     requires_approval: bool = False
 
+def _split_target(value: str):
+    """(scheme, host, path) for a URL or bare host[/path]; host lower-cased,
+    %-decoded and stripped of a trailing dot, so encoded/trailing-dot
+    spellings of a host compare equal to the plain spelling."""
+    value = value.strip()
+    parsed = urlparse(value if "://" in value else f"//{value}")
+    host = unquote(parsed.hostname or "").lower().rstrip(".")
+    return parsed.scheme.lower(), host, parsed.path or "/"
+
 def _target_matches(target: str, patterns: list) -> bool:
-    host = urlparse(target).hostname or target
-    return any(fnmatch.fnmatch(target, p) or fnmatch.fnmatch(host, p) for p in patterns)
+    # Match the HOST, never the raw target string: fnmatch on the full URL
+    # let https://evil.test/x.example.com (or ?next=.example.com) satisfy
+    # an in-scope "*.example.com" pattern. A pattern may still pin a
+    # scheme and/or path ("https://*.example.com/admin/*"); each part it
+    # specifies must match that part of the target, so "*" in the host
+    # part cannot swallow a "/" and borrow the real host from the path.
+    scheme, host, path = _split_target(target)
+    if not host:
+        return False
+    for pattern in patterns:
+        pattern = pattern.strip()
+        if not pattern:
+            continue
+        p_scheme, p_host, p_path = _split_target(pattern)
+        # A host-only pattern ("*.example.com") has no path part to check;
+        # _split_target reports "/" for it, so detect that case first.
+        host_only = "/" not in pattern.split("://", 1)[-1]
+        if not fnmatch.fnmatchcase(host, p_host):
+            continue
+        if p_scheme and p_scheme != "*" and p_scheme != scheme:
+            continue
+        if not host_only and not fnmatch.fnmatchcase(path, p_path):
+            continue
+        return True
+    return False
 
 def check_action(technique: str, target: str = "", rules: ProgramRules | dict | None = None,
                  account_owner: str = "own", rate_per_min: int | None = None) -> Decision:

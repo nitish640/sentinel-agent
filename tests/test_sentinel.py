@@ -28,6 +28,32 @@ class TestPolicy(unittest.TestCase):
         self.assertFalse(check_action("idor", "https://evil.test/", self.rules).allowed)
         self.assertFalse(check_action("spam", rules=self.rules).allowed)
         self.assertFalse(check_action("dos", rules={"allowed_techniques": ["dos"]}).allowed)
+    def test_scope_matches_host_not_path_query_or_fragment(self):
+        # Matching the raw URL let an out-of-scope host borrow an in-scope
+        # name from its path/query/fragment; trailing-dot and %-encoded
+        # spellings slipped past out-of-scope. Scope is the host (plus
+        # scheme/path only when the pattern itself specifies them).
+        rules = dict(self.rules, out_of_scope=["admin.example.com"])
+        for url in ("https://evil.test/x.example.com",
+                    "https://evil.test/?next=.example.com",
+                    "https://evil.test#.example.com",
+                    "https://api.example.com@evil.test/",
+                    "https://admin.example.com./",
+                    "https://%61dmin.example.com/"):
+            self.assertFalse(check_action("idor", url, rules).allowed, url)
+        for url in ("https://api.example.com/x", "https://API.EXAMPLE.COM/x",
+                    "api.example.com", "https://api.example.com./x"):
+            self.assertTrue(check_action("idor", url, rules).allowed, url)
+        # A pattern that pins scheme+path still works, and only there.
+        pinned = {"allowed_techniques": ["idor"],
+                  "in_scope": ["https://*.example.com/admin/*"]}
+        self.assertTrue(check_action(
+            "idor", "https://api.example.com/admin/users", pinned).allowed)
+        for url in ("http://api.example.com/admin/users",
+                    "https://api.example.com/public",
+                    "https://evil.test/admin/x.example.com"):
+            self.assertFalse(check_action("idor", url, pinned).allowed, url)
+
     def test_other_user_and_rate(self):
         self.assertFalse(check_action("idor", "https://api.example.com", self.rules, account_owner="other").allowed)
         self.assertFalse(check_action("idor", "https://api.example.com", self.rules, rate_per_min=999).allowed)

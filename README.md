@@ -40,6 +40,15 @@ local SQLite memory, model keys from environment only, no telemetry, MIT licence
   APK/ZIP entries/DEX/native libs/certificates. 20 MB max.
 - **Approval gates** — public posts, external sends, financial, account changes,
   report submission and destructive actions need one-time expiring user approval.
+- **Gated external-tools registry** — metadata + policy gate for well-known
+  external security tools (Maigret, Holehe, Shodan, HexStrike, Shannon).
+  Sentinel does **not** install, bundle, copy, or run them; it only answers
+  allow / deny / approval-required. OSINT-on-people tools are denied by
+  default — only an own-username/own-email self-check with explicit approval
+  may proceed. Shodan-style lookups need `SHODAN_API_KEY` in the environment
+  plus an in-scope, approved target. Automated pentest agents may only be
+  used inside an approved scope through the approval queue, and hard-banned
+  techniques stay blocked.
 
 ## Quick start (local)
 ```bash
@@ -49,6 +58,8 @@ python3 -m sentinel hash hello
 python3 -m sentinel policy brute_force --target https://api.example.com/login \
   --allowed idor,brute_force --in-scope '*.example.com'
 python3 -m sentinel reverse ./sample.apk
+python3 -m sentinel external-tools                 # gated registry (metadata only)
+python3 -m sentinel external-tools maigret         # check one: deny/approval/allow, never runs it
 python3 -m sentinel serve        # dashboard http://127.0.0.1:8000/
 ```
 
@@ -78,6 +89,7 @@ For remote access put HTTPS reverse proxy in front and keep the API token set.
 `GET /memory/recent` · `GET /memory/facts` · `GET /approvals` · `GET /approvals/count` (badge polling: count only, no ids/details)
 `POST /chat {message, technique?, target?, program_rules?, action?, approval_token?}`
 `POST /policy/check {technique, target, program_rules}`
+`GET /external-tools` · `POST /external-tools/check {tool, target?, technique?, subject_owner?, approved?, program_rules?}` → allow/deny/approval_required (never executes anything)
 `POST /crypto/run {op: identify-hash|hash|encode|decode|jwt, value, scheme?}`
 `POST /reverse/analyze {filename, data_base64}` (also `/forensics/analyze`)
 `POST /memory/fact {key,value}` · `POST /memory/search {query}`

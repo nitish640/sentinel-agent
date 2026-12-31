@@ -1,9 +1,10 @@
-"""CLI: sentinel chat|serve|hash|policy|memory|reverse"""
+"""CLI: sentinel chat|serve|hash|policy|memory|reverse|external-tools"""
 from __future__ import annotations
 import argparse, json
 from .agent import Sentinel
 from .config import Config
 from .crypto_tools import identify_hash, hash_text
+from .external_tools import check_external_tool, list_tools
 from .policy import check_action
 from .reverse import analyze_file
 from .server import serve
@@ -19,6 +20,15 @@ def main(argv=None):
     pol.add_argument("--in-scope", default="")
     r = sub.add_parser("reverse"); r.add_argument("path")
     m = sub.add_parser("memory"); m.add_argument("query", nargs="?", default="")
+    ext = sub.add_parser("external-tools",
+                         help="list gated external tools, or check one (never runs it)")
+    ext.add_argument("tool", nargs="?", default="")
+    ext.add_argument("--target", default=""); ext.add_argument("--technique", default="")
+    ext.add_argument("--subject-owner", default="other",
+                     choices=["own", "test", "other"])
+    ext.add_argument("--approved", action="store_true")
+    ext.add_argument("--allowed", default=""); ext.add_argument("--banned", default="")
+    ext.add_argument("--in-scope", default="")
     args = p.parse_args(argv)
 
     if args.cmd == "serve":
@@ -33,6 +43,17 @@ def main(argv=None):
         print(json.dumps(d.__dict__, indent=2)); return
     if args.cmd == "reverse":
         print(json.dumps(analyze_file(args.path), indent=2, default=str)); return
+    if args.cmd == "external-tools":
+        if not args.tool:
+            print(json.dumps({"tools": list_tools()}, indent=2)); return
+        rules = {"allowed_techniques": [x for x in args.allowed.split(",") if x],
+                 "banned_techniques": [x for x in args.banned.split(",") if x],
+                 "in_scope": [x for x in args.in_scope.split(",") if x]}
+        result = check_external_tool(
+            args.tool, target=args.target, technique=args.technique,
+            subject_owner=args.subject_owner, approved=args.approved,
+            program_rules=rules)
+        print(json.dumps(result, indent=2)); return
     agent = Sentinel(Config.from_env())
     if args.cmd == "chat":
         print(json.dumps(agent.run(" ".join(args.message)), indent=2, default=str))

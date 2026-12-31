@@ -8,10 +8,11 @@ from .config import Config
 from .crypto_tools import identify_hash, hash_text, encode, decode, jwt_decode
 from .dashboard import DASHBOARD_HTML
 from .policy import check_action
+from .external_tools import check_external_tool, list_tools
 from .reverse import analyze_bytes, MAX_SAMPLE
 
 MAX_BODY = 30_000_000  # base64 sample uploads (20 MB raw max, checked again)
-TOOLS = ["chat","policy","crypto","forensics","reverse","memory","approvals","browser","voice","image"]
+TOOLS = ["chat","policy","crypto","forensics","reverse","memory","approvals","browser","voice","image","external-tools"]
 
 def _str_field(data: dict, key: str, default: str = "") -> str:
     """String field or a clean 400: wrong-typed JSON (message=123) must
@@ -57,6 +58,7 @@ def make_handler(agent: Sentinel, config: Config):
             if not self._authed(): return self._send(401, {"error": "unauthorized"})
             if path == "/config": return self._send(200, config.redacted())
             if path == "/api/tools": return self._send(200, {"tools": TOOLS})
+            if path == "/external-tools": return self._send(200, {"tools": list_tools()})
             if path == "/memory/recent": return self._send(200, agent.memory.recent())
             if path == "/memory/facts": return self._send(200, agent.memory.facts())
             if path == "/approvals/count": return self._send(200, {"count": agent.gate.pending_count()})
@@ -92,6 +94,15 @@ def make_handler(agent: Sentinel, config: Config):
                                  _rules_field(data), _str_field(data, "account_owner", "own"),
                                  _rate_field(data))
                 return self._send(200, d.__dict__)
+            if path == "/external-tools/check":
+                approved = data.get("approved", False)
+                if approved is not None and not isinstance(approved, bool):
+                    raise ValueError("approved must be a boolean")
+                return self._send(200, check_external_tool(
+                    _str_field(data, "tool"), target=_str_field(data, "target"),
+                    technique=_str_field(data, "technique"),
+                    subject_owner=_str_field(data, "subject_owner", "other"),
+                    approved=bool(approved), program_rules=_rules_field(data)))
             if path == "/crypto/identify-hash":
                 return self._send(200, {"type": identify_hash(_str_field(data, "value"))})
             if path == "/crypto/run":

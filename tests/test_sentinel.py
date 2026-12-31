@@ -9,6 +9,7 @@ from sentinel.forensics import file_report, extract_strings, log_summary
 from sentinel.image_input import inspect_image
 from sentinel.memory import Memory
 from sentinel.policy import check_action
+from sentinel.external_tools import check_external_tool, list_tools
 from sentinel.reverse import analyze_bytes, hex_view
 from sentinel.dashboard import DASHBOARD_HTML
 from sentinel.server import make_handler
@@ -240,6 +241,120 @@ class TestServerHardening(unittest.TestCase):
             self.assertEqual(status, 200); self.assertEqual(payload["status"], "ok")
             status, payload = post("/crypto/run", {"op": "encode", "value": "hi"})
             self.assertEqual(status, 200); self.assertEqual(payload["result"], "aGk=")
+        finally:
+            server.shutdown(); server.server_close(); thread.join(timeout=5)
+
+class TestExternalTools(unittest.TestCase):
+    rules = {"name": "demo", "in_scope": ["*.example.com"],
+             "allowed_techniques": ["idor", "automated_scanning"],
+             "banned_techniques": [], "rate_limit_per_min": 60}
+
+    def test_registry_is_metadata_only(self):
+        tools = {t["name"]: t for t in list_tools()}
+        self.assertEqual(set(tools), {"maigret", "holehe", "shodan", "hexstrike", "shannon"})
+        for tool in tools.values():
+            self.assertFalse(tool["installed"])
+            self.assertFalse(tool["executed_by_sentinel"])
+            self.assertTrue(tool["requires_authorization"])
+        self.assertEqual(tools["shodan"]["requires_api_key_env"], "SHODAN_API_KEY")
+
+    def test_osint_on_other_people_denied_by_default(self):
+        for name in ("maigret", "holehe"):
+            result = check_external_tool(name)  # subject_owner defaults to other
+            self.assertEqual(result["verdict"], "deny")
+            self.assertFalse(result["allowed"])
+            self.assertFalse(result["executed"])
+        # Even approval cannot unlock another person's data.
+        self.assertEqual(
+            check_external_tool("maigret", subject_owner="other", approved=True)["verdict"],
+            "deny")
+
+    def test_osint_self_check_needs_approval_then_allows(self):
+        result = check_external_tool("holehe", subject_owner="own")
+        self.assertEqual(result["verdict"], "approval_required")
+        self.assertTrue(result["requires_approval"])
+        result = check_external_tool("holehe", subject_owner="own", approved=True)
+        self.assertEqual(result["verdict"], "allow")
+
+    def test_shodan_needs_env_key_and_in_scope_approved_target(self):
+        result = check_external_tool("shodan", target="https://api.example.com",
+                                     program_rules=self.rules, env={})
+        self.assertEqual(result["verdict"], "deny")
+        self.assertIn("SHODAN_API_KEY", result["reason"])
+        env = {"SHODAN_API_KEY": "test-only-not-a-real-key"}
+        result = check_external_tool("shodan", target="https://evil.test",
+                                     program_rules=self.rules, env=env, approved=True)
+        self.assertEqual(result["verdict"], "deny")  # out of scope
+        result = check_external_tool("shodan", target="https://api.example.com",
+                                     program_rules=self.rules, env=env)
+        self.assertEqual(result["verdict"], "approval_required")
+        result = check_external_tool("shodan", target="https://api.example.com",
+                                     program_rules=self.rules, env=env, approved=True)
+        self.assertEqual(result["verdict"], "allow")
+
+    def test_pentest_automation_scope_approval_and_hard_bans(self):
+        for name in ("hexstrike", "shannon"):
+            self.assertEqual(check_external_tool(name)["verdict"], "deny")  # no target
+            result = check_external_tool(name, target="https://api.example.com",
+                                         program_rules=self.rules)
+            self.assertEqual(result["verdict"], "approval_required")
+            result = check_external_tool(name, target="https://api.example.com",
+                                         program_rules=self.rules, approved=True)
+            self.assertEqual(result["verdict"], "allow")
+            # Hard-banned techniques stay blocked even in scope + approved.
+            result = check_external_tool(name, target="https://api.example.com",
+                                         technique="credential_stuffing",
+                                         program_rules=self.rules, approved=True)
+            self.assertEqual(result["verdict"], "deny")
+
+    def test_unknown_tool_denied(self):
+        self.assertEqual(check_external_tool("nmap")["verdict"], "deny")
+
+    def test_external_tools_cli_lists_and_checks_without_running(self):
+        import contextlib
+        from sentinel.cli import main as cli_main
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli_main(["external-tools"])
+        self.assertEqual(len(json.loads(out.getvalue())["tools"]), 5)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli_main(["external-tools", "maigret"])  # other people: denied
+        result = json.loads(out.getvalue())
+        self.assertEqual(result["verdict"], "deny")
+        self.assertFalse(result["executed"])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli_main(["external-tools", "holehe", "--subject-owner", "own"])
+        self.assertEqual(json.loads(out.getvalue())["verdict"],
+                         "approval_required")
+
+    def test_external_tools_http_endpoints(self):
+        config = Config(db_path=":memory:")
+        server = HTTPServer(("127.0.0.1", 0), make_handler(Sentinel(config), config))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            port = server.server_address[1]
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("GET", "/external-tools")
+            resp = conn.getresponse(); payload = json.loads(resp.read()); conn.close()
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(len(payload["tools"]), 5)
+            def post(obj):
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn.request("POST", "/external-tools/check", body=json.dumps(obj),
+                             headers={"Content-Type": "application/json"})
+                resp = conn.getresponse(); payload = json.loads(resp.read()); conn.close()
+                return resp.status, payload
+            status, payload = post({"tool": "maigret"})
+            self.assertEqual(status, 200); self.assertEqual(payload["verdict"], "deny")
+            status, payload = post({"tool": "maigret", "subject_owner": "own"})
+            self.assertEqual(payload["verdict"], "approval_required")
+            status, payload = post({"tool": 123})
+            self.assertEqual(status, 400)
+            status, payload = post({"tool": "shodan", "approved": "yes"})
+            self.assertEqual(status, 400)
         finally:
             server.shutdown(); server.server_close(); thread.join(timeout=5)
 

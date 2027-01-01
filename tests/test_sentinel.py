@@ -1,4 +1,4 @@
-import base64, http.client, json, pathlib, struct, tempfile, threading, os, unittest
+import base64, http.client, unittest.mock, json, pathlib, struct, tempfile, threading, os, unittest
 from http.server import HTTPServer
 from sentinel.agent import Sentinel
 from sentinel.approval import ApprovalGate
@@ -360,3 +360,197 @@ class TestExternalTools(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestAuditAndLogging(unittest.TestCase):
+    def test_redact_keys_and_bearer_values(self):
+        from sentinel.audit import redact, REDACTED
+        out = redact({"api_token": "abc", "nested": {"password": "x"},
+                      "note": "use Bearer abc.def.ghi now",
+                      "plain": "hello", "empty_token": ""})
+        self.assertEqual(out["api_token"], REDACTED)
+        self.assertEqual(out["nested"]["password"], REDACTED)
+        self.assertNotIn("abc.def", out["note"])
+        self.assertEqual(out["plain"], "hello")
+        self.assertEqual(out["empty_token"], "")
+
+    def test_json_logger_redacts_and_levels(self):
+        from sentinel.audit import JsonLogger
+        stream = io.StringIO()
+        log = JsonLogger(level="warning", stream=stream)
+        self.assertIsNone(log.info("quiet"))
+        log.warning("careful", authorization="Bearer secret-value")
+        record = json.loads(stream.getvalue())
+        self.assertEqual(record["event"], "careful")
+        self.assertNotIn("secret-value", stream.getvalue())
+
+    def test_audit_chain_verifies_and_detects_tamper(self):
+        from sentinel.audit import AuditChain, verify_entries, verify_file
+        chain = AuditChain()
+        chain.append("policy_check", technique="idor", allowed=True,
+                     api_token="should-not-persist")
+        chain.append("run", status="ok")
+        self.assertTrue(chain.verify()["ok"])
+        self.assertNotIn("should-not-persist", json.dumps(chain.recent()))
+        entries = chain.recent()
+        entries[0]["data"]["allowed"] = False  # tamper
+        result = verify_entries(entries)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["first_bad_seq"], 1)
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "audit.jsonl")
+            file_chain = AuditChain(path=path)
+            file_chain.append("run", status="ok")
+            file_chain.append("run", status="ok")
+            self.assertTrue(verify_file(path)["ok"])
+            # Reopening continues the chain instead of restarting it.
+            self.assertEqual(AuditChain(path=path).append("run")["seq"], 3)
+
+    def test_agent_audits_without_logging_command_content(self):
+        agent = Sentinel(Config(db_path=":memory:"))
+        agent.run("hash my-secret-input")
+        agent.run("test", technique="dos", program_rules={})
+        dump = json.dumps(agent.audit.recent())
+        self.assertNotIn("my-secret-input", dump)
+        self.assertIn("policy_check", dump)
+        self.assertTrue(agent.audit.verify()["ok"])
+
+
+class TestConfigValidation(unittest.TestCase):
+    def test_invalid_configs_raise_readable_errors(self):
+        for kwargs in ({"port": 0}, {"port": 70000}, {"provider": "bogus"},
+                       {"provider": "openrouter"},  # key missing
+                       {"ollama_host": "not-a-url"}, {"log_level": "loud"},
+                       {"http_rate_limit_per_min": -1},
+                       {"approval_ttl_seconds": 5}, {"host": " "}):
+            with self.assertRaises(ValueError, msg=str(kwargs)):
+                Config(**kwargs).validate()
+        Config().validate()  # defaults are valid
+
+    def test_env_parsing_and_warnings(self):
+        env = {"SENTINEL_PORT": "banana"}
+        with unittest.mock.patch.dict(os.environ, env):
+            with self.assertRaises(ValueError):
+                Config.from_env()
+        with unittest.mock.patch.dict(os.environ,
+                                      {"SENTINEL_BROWSER_ENABLED": "yes"}):
+            self.assertTrue(Config.from_env().browser_enabled)
+        risky = Config(host="0.0.0.0")
+        self.assertTrue(any("API_TOKEN" in w for w in risky.warnings()))
+        self.assertEqual(Config().warnings(), [])
+
+
+class TestScopeParse(unittest.TestCase):
+    text = ("In scope:\n*.example.com\nhttps://api.example.com/v1/*\n"
+            "Out of scope:\nadmin.example.com\n"
+            "Brute force is not allowed. IDOR allowed.\n"
+            "DoS is allowed\nRate limit: 10 requests per second\n")
+
+    def test_parse_scope_document(self):
+        from sentinel.scope_parse import parse_scope
+        rules = parse_scope(self.text, "demo")
+        self.assertIn("*.example.com", rules["in_scope"])
+        self.assertIn("api.example.com/v1/*", rules["in_scope"])
+        self.assertIn("admin.example.com", rules["out_of_scope"])
+        self.assertEqual(rules["allowed_techniques"], ["idor"])
+        self.assertIn("brute_force", rules["banned_techniques"])
+        self.assertIn("dos", rules["banned_techniques"])  # never allowed
+        self.assertEqual(rules["rate_limit_per_min"], 600)
+        self.assertTrue(rules["review_required"])
+        # Parsed rules plug straight into the policy engine, hard bans intact.
+        self.assertTrue(check_action(
+            "idor", "https://api.example.com/v1/x", rules).allowed)
+        self.assertFalse(check_action(
+            "idor", "https://admin.example.com/", rules).allowed)
+        self.assertFalse(check_action("dos", rules=rules).allowed)
+
+    def test_unclassified_host_goes_out_of_scope(self):
+        from sentinel.scope_parse import parse_scope
+        rules = parse_scope("We also operate other.example.org sometimes.")
+        self.assertIn("other.example.org", rules["out_of_scope"])
+        self.assertEqual(rules["in_scope"], [])
+        self.assertTrue(rules["notes"])
+
+
+class TestApprovalAndRateLimit(unittest.TestCase):
+    def test_approval_prune_cap_and_validation(self):
+        g = ApprovalGate(ttl_seconds=900, max_pending=2)
+        a = g.request("public_post", "x")
+        a.expires = 0
+        self.assertIsNone(g.approve(a.id))  # expired can never approve
+        self.assertEqual(g.pending_count(), 0)
+        g.request("financial"); g.request("destructive")
+        with self.assertRaises(ValueError):
+            g.request("public_post")  # cap reached
+        with self.assertRaises(ValueError):
+            g.request("  ")
+
+    def test_rate_limiter_bucket(self):
+        from sentinel.ratelimit import RateLimiter
+        limiter = RateLimiter(per_minute=2)
+        self.assertTrue(limiter.allow("1.2.3.4", now=100.0)[0])
+        self.assertTrue(limiter.allow("1.2.3.4", now=100.0)[0])
+        allowed, retry = limiter.allow("1.2.3.4", now=100.0)
+        self.assertFalse(allowed); self.assertGreaterEqual(retry, 1)
+        self.assertTrue(limiter.allow("5.6.7.8", now=100.0)[0])  # per-key
+        self.assertTrue(limiter.allow("1.2.3.4", now=160.0)[0])  # refilled
+        self.assertTrue(RateLimiter(0).allow("x")[0])  # disabled
+
+
+class TestServerV3(unittest.TestCase):
+    def _server(self, config):
+        server = HTTPServer(("127.0.0.1", 0),
+                            make_handler(Sentinel(config), config))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        return server, thread
+
+    def test_version_headers_405_and_new_endpoints(self):
+        config = Config(db_path=":memory:")
+        server, thread = self._server(config)
+        try:
+            port = server.server_address[1]
+            def req(method, path, obj=None):
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                body = json.dumps(obj) if obj is not None else None
+                conn.request(method, path, body=body,
+                             headers={"Content-Type": "application/json"})
+                resp = conn.getresponse(); raw = resp.read()
+                headers = dict(resp.getheaders()); conn.close()
+                return resp.status, json.loads(raw), headers
+            status, payload, headers = req("GET", "/version")
+            self.assertEqual(status, 200)
+            self.assertEqual(payload["version"], "0.3.0")
+            self.assertEqual(headers["X-Frame-Options"], "DENY")
+            self.assertIn("frame-ancestors 'none'",
+                          headers["Content-Security-Policy"])
+            self.assertIn("X-Request-Id", headers)
+            self.assertEqual(req("DELETE", "/chat")[0], 405)
+            status, payload, _ = req("POST", "/policy/parse-scope",
+                                     {"text": "In scope:\n*.example.com\n"})
+            self.assertEqual(status, 200)
+            self.assertIn("*.example.com", payload["in_scope"])
+            self.assertEqual(req("POST", "/policy/parse-scope",
+                                 {"text": 123})[0], 400)
+            status, payload, _ = req("GET", "/audit/verify")
+            self.assertEqual(status, 200); self.assertTrue(payload["ok"])
+        finally:
+            server.shutdown(); server.server_close(); thread.join(timeout=5)
+
+    def test_http_rate_limit_429(self):
+        config = Config(db_path=":memory:", http_rate_limit_per_min=2)
+        server, thread = self._server(config)
+        try:
+            port = server.server_address[1]
+            statuses = []
+            for _ in range(3):
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn.request("GET", "/health")
+                resp = conn.getresponse(); resp.read()
+                statuses.append(resp.status)
+                if resp.status == 429:
+                    self.assertIn("Retry-After", dict(resp.getheaders()))
+                conn.close()
+            self.assertEqual(statuses, [200, 200, 429])
+        finally:
+            server.shutdown(); server.server_close(); thread.join(timeout=5)

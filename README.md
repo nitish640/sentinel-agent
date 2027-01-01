@@ -4,7 +4,7 @@ Open-source personal AI agent you run on your own laptop or VPS — your data,
 your keys, your rules. Voice, chat and image input; long-term memory; browser
 tool; and a policy engine for authorised security / bug-bounty work.
 
-> Status: v0.2.0 — working core + dashboard + reverse engineering, zero-dependency. Optional browser/voice extras.
+> Status: v0.3.0 — working core + dashboard + reverse engineering + audit chain, zero-dependency. Optional browser/voice extras.
 
 ## Why
 Cloud agents hold your memory and keys. Sentinel runs where you put it:
@@ -40,6 +40,23 @@ local SQLite memory, model keys from environment only, no telemetry, MIT licence
   APK/ZIP entries/DEX/native libs/certificates. 20 MB max.
 - **Approval gates** — public posts, external sends, financial, account changes,
   report submission and destructive actions need one-time expiring user approval.
+  Expired approvals are pruned and can never be approved; pending queue is capped.
+- **Audit hash-chain + structured logging** — every run/policy/approval outcome
+  is appended to a tamper-evident SHA-256 hash chain (command content is hashed,
+  never stored; secret-looking values are redacted). Verify with
+  `python3 -m sentinel audit verify <file>` or `GET /audit/verify`. Server logs
+  are single-line JSON (method/path/status only — never headers or bodies).
+- **Scope-document parser** — paste a program's scope text, get reviewable
+  rules JSON (`sentinel scope-parse scope.txt`, `POST /policy/parse-scope`):
+  in/out hosts, allowed/banned techniques, strictest stated rate limit.
+  Unclassified hosts land out-of-scope, hard-banned techniques are never
+  emitted as allowed, and output is marked `review_required`.
+- **Server hardening** — security headers (CSP, frame-deny, no-referrer,
+  no-store), per-IP rate limiting (`429` + `Retry-After`), request ids,
+  `405`/`500` JSON instead of dropped connections, `/version` endpoint.
+- **Config validation** — bad port/provider/URL/boolean env values fail fast
+  with a readable message; `python3 -m sentinel config` shows the redacted
+  config plus risky-setup warnings (e.g. public bind without API token).
 - **Gated external-tools registry** — metadata + policy gate for well-known
   external security tools (Maigret, Holehe, Shodan, HexStrike, Shannon).
   Sentinel does **not** install, bundle, copy, or run them; it only answers
@@ -60,6 +77,9 @@ python3 -m sentinel policy brute_force --target https://api.example.com/login \
 python3 -m sentinel reverse ./sample.apk
 python3 -m sentinel external-tools                 # gated registry (metadata only)
 python3 -m sentinel external-tools maigret         # check one: deny/approval/allow, never runs it
+python3 -m sentinel scope-parse scope.txt          # scope document -> rules JSON (review it)
+python3 -m sentinel audit verify data/audit.jsonl  # verify hash-chained evidence log
+python3 -m sentinel config                         # redacted config + warnings
 python3 -m sentinel serve        # dashboard http://127.0.0.1:8000/
 ```
 
@@ -83,12 +103,18 @@ For remote access put HTTPS reverse proxy in front and keep the API token set.
 | `SENTINEL_BROWSER_ENABLED` | `0` | enable Playwright browser tool |
 | `SENTINEL_VOICE_ENABLED` | `0` | enable voice in/out |
 | `SENTINEL_DB_PATH` | `data/sentinel.db` | SQLite memory |
+| `SENTINEL_LOG_LEVEL` | `info` | `debug`/`info`/`warning`/`error` |
+| `SENTINEL_HTTP_RATE_LIMIT_PER_MIN` | `600` | per-IP HTTP limit, `0` disables |
+| `SENTINEL_APPROVAL_TTL_SECONDS` | `900` | approval expiry (30–86400) |
+| `SENTINEL_AUDIT_PATH` | — | JSONL mirror of audit chain (empty = RAM only) |
 
 ## HTTP API
-`GET /` dashboard · `GET /health` · `GET /config` (redacted) · `GET /api/tools`
+`GET /` dashboard · `GET /health` · `GET /version` · `GET /config` (redacted) · `GET /api/tools`
+`GET /audit` · `GET /audit/verify` (hash-chain evidence, auth required)
 `GET /memory/recent` · `GET /memory/facts` · `GET /approvals` · `GET /approvals/count` (badge polling: count only, no ids/details)
 `POST /chat {message, technique?, target?, program_rules?, action?, approval_token?}`
 `POST /policy/check {technique, target, program_rules}`
+`POST /policy/parse-scope {text, name?}` → rules JSON, `review_required`
 `GET /external-tools` · `POST /external-tools/check {tool, target?, technique?, subject_owner?, approved?, program_rules?}` → allow/deny/approval_required (never executes anything)
 `POST /crypto/run {op: identify-hash|hash|encode|decode|jwt, value, scheme?}`
 `POST /reverse/analyze {filename, data_base64}` (also `/forensics/analyze`)

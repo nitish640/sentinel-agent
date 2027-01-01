@@ -1,7 +1,10 @@
 """Sentinel agent core: deterministic tool routing + optional LLM, memory,
 policy checks before security tools, approval gates before gated actions."""
 from __future__ import annotations
+import hashlib
+
 from .approval import ApprovalGate
+from .audit import AuditChain, JsonLogger
 from .browser_tool import BrowserTool
 from .config import Config
 from .crypto_tools import identify_hash, hash_text, decode, encode
@@ -18,7 +21,9 @@ class Sentinel:
         self.router = ModelRouter(self.config)
         self.browser = BrowserTool(self.config.browser_enabled)
         self.voice = Voice(self.config.voice_enabled)
-        self.gate = ApprovalGate()
+        self.gate = ApprovalGate(ttl_seconds=self.config.approval_ttl_seconds)
+        self.audit = AuditChain(path=self.config.audit_path)
+        self.logger = JsonLogger(level=self.config.log_level)
 
     def run(self, command: str, image: bytes | None = None,
             program_rules: dict | None = None, technique: str | None = None,
@@ -29,6 +34,8 @@ class Sentinel:
         if action and self.gate.needs_approval(action):
             if not self.gate.consume(approval_token, action):
                 req = self.gate.request(action, command)
+                self.audit.append("approval_required", action=action,
+                                  approval_id=req.id)
                 result.update(status="approval_required", action=action,
                               approval_token=req.token,
                               hint="user must approve, then re-run with approval_token")
@@ -38,6 +45,9 @@ class Sentinel:
             decision = check_action(technique, target=target, rules=program_rules)
             result["policy"] = {"allowed": decision.allowed, "reason": decision.reason,
                                 "requires_approval": decision.requires_approval}
+            self.audit.append("policy_check", technique=technique,
+                              target=target, allowed=decision.allowed,
+                              requires_approval=decision.requires_approval)
             if not decision.allowed:
                 result["status"] = "blocked_by_policy"
                 return self._finish(result)
@@ -69,4 +79,10 @@ class Sentinel:
 
     def _finish(self, result: dict) -> dict:
         self.memory.add_message("assistant", str(result.get("output", result.get("status", "")))[:2000])
+        # Evidence without content: hash the command, never log it raw —
+        # commands can contain secrets the audit trail must not persist.
+        self.audit.append(
+            "run", status=result.get("status", ""), tool=result.get("tool", ""),
+            command_sha256=hashlib.sha256(
+                str(result.get("command", "")).encode()).hexdigest())
         return result

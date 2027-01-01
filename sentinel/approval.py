@@ -17,21 +17,41 @@ class Approval:
     id: str = field(default_factory=lambda: secrets.token_urlsafe(9))
 
 class ApprovalGate:
-    def __init__(self, ttl_seconds: int = 900):
-        self.ttl = ttl_seconds; self._pending: dict[str, Approval] = {}
+    def __init__(self, ttl_seconds: int = 900, max_pending: int = 100):
+        if ttl_seconds <= 0:
+            raise ValueError("ttl_seconds must be positive")
+        self.ttl = ttl_seconds
+        self.max_pending = max(1, int(max_pending))
+        self._pending: dict[str, Approval] = {}
+
+    def _prune(self) -> None:
+        """Drop expired/used entries so the store cannot grow stale."""
+        now = time.time()
+        for token in [t for t, a in self._pending.items()
+                      if a.used or a.expires <= now]:
+            del self._pending[token]
 
     def needs_approval(self, action: str) -> bool:
         return action in GATED
 
     def request(self, action: str, detail: str = "") -> Approval:
-        a = Approval(secrets.token_urlsafe(18), action, detail, time.time() + self.ttl)
+        if not isinstance(action, str) or not action.strip():
+            raise ValueError("action must be a non-empty string")
+        self._prune()
+        if len(self._pending) >= self.max_pending:
+            raise ValueError(
+                f"too many pending approvals ({self.max_pending}); "
+                "approve or reject some first")
+        a = Approval(secrets.token_urlsafe(18), action.strip(),
+                     str(detail)[:500], time.time() + self.ttl)
         self._pending[a.token] = a; return a
 
     def pending(self) -> list[dict]:
+        self._prune()
         now = time.time()
         return [{"id": a.id, "action": a.action, "detail": a.detail,
                  "expires_in_seconds": max(0, int(a.expires-now))}
-                for a in self._pending.values() if not a.used and a.expires > now]
+                for a in self._pending.values()]
 
     def pending_count(self) -> int:
         """Count live approvals without exposing ids, actions or details.
@@ -40,15 +60,13 @@ class ApprovalGate:
         should not have to fetch (or receive) the full pending list.
         Expired/used entries are pruned so the store cannot grow stale.
         """
-        now = time.time()
-        live = [t for t, a in self._pending.items()
-                if not a.used and a.expires > now]
-        for token in set(self._pending) - set(live):
-            del self._pending[token]
-        return len(live)
+        self._prune()
+        return len(self._pending)
 
     def approve(self, approval_id: str) -> dict | None:
-        """Dashboard approval: returns the one-time token to the approving user."""
+        """Dashboard approval: returns the one-time token to the approving user.
+        Expired approvals are pruned first and can never be approved."""
+        self._prune()
         for a in self._pending.values():
             if a.id == approval_id and not a.used and a.expires > time.time():
                 return {"id": a.id, "action": a.action, "approval_token": a.token}
@@ -61,6 +79,7 @@ class ApprovalGate:
         return False
 
     def consume(self, token: str, action: str) -> bool:
+        self._prune()
         a = self._pending.get(token or "")
         if not a or a.used or a.action != action or time.time() > a.expires:
             return False

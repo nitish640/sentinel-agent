@@ -1,7 +1,11 @@
-"""CLI: sentinel chat|serve|hash|policy|memory|reverse|external-tools"""
+"""CLI: sentinel chat|serve|hash|policy|memory|reverse|external-tools|
+scope-parse|audit|config|version"""
 from __future__ import annotations
-import argparse, json
+import argparse, json, sys
+from . import __version__
 from .agent import Sentinel
+from .audit import verify_file
+from .scope_parse import parse_scope
 from .config import Config
 from .crypto_tools import identify_hash, hash_text
 from .external_tools import check_external_tool, list_tools
@@ -29,7 +33,34 @@ def main(argv=None):
     ext.add_argument("--approved", action="store_true")
     ext.add_argument("--allowed", default=""); ext.add_argument("--banned", default="")
     ext.add_argument("--in-scope", default="")
+    sp = sub.add_parser("scope-parse",
+                        help="parse a program scope document into rules JSON "
+                             "(review_required: check before use)")
+    sp.add_argument("path", help="scope text file, or - for stdin")
+    sp.add_argument("--name", default="")
+    au = sub.add_parser("audit", help="verify a hash-chained audit JSONL file")
+    au.add_argument("action", choices=["verify"])
+    au.add_argument("path")
+    sub.add_parser("config", help="show redacted config + warnings")
+    sub.add_parser("version")
     args = p.parse_args(argv)
+
+    if args.cmd == "version":
+        print(json.dumps({"name": "sentinel-agent", "version": __version__})); return
+    if args.cmd == "config":
+        config = Config.from_env()
+        print(json.dumps({"config": config.redacted(),
+                          "warnings": config.warnings()}, indent=2)); return
+    if args.cmd == "scope-parse":
+        text = sys.stdin.read() if args.path == "-" else \
+            open(args.path, encoding="utf-8").read()
+        print(json.dumps(parse_scope(text, args.name), indent=2)); return
+    if args.cmd == "audit":
+        result = verify_file(args.path)
+        print(json.dumps(result, indent=2))
+        if not result["ok"]:
+            raise SystemExit(1)
+        return
 
     if args.cmd == "serve":
         serve(); return

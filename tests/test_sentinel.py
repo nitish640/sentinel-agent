@@ -554,3 +554,55 @@ class TestServerV3(unittest.TestCase):
             self.assertEqual(statuses, [200, 200, 429])
         finally:
             server.shutdown(); server.server_close(); thread.join(timeout=5)
+
+class TestCanonicalNames(unittest.TestCase):
+    """Spelling variants must not bypass hard bans, explicit-allow
+    requirements, or the approval gate."""
+    def test_hard_banned_aliases_blocked_even_if_claimed_allowed(self):
+        for technique in ("denial of service", "DoS attack", "DDoS attacks",
+                          "phishing", "credential-stuffing attack",
+                          "social engineering attack",
+                          "access other users' data"):
+            d = check_action(technique, "https://api.example.com",
+                             {"in_scope": ["*.example.com"],
+                              "allowed_techniques": [technique]})
+            self.assertFalse(d.allowed, technique)
+
+    def test_explicit_allow_aliases_need_allowance_and_approval(self):
+        for technique in ("brute-force attack", "password spray",
+                          "automated scan", "fuzz"):
+            d = check_action(technique, "https://api.example.com",
+                             {"in_scope": ["*.example.com"]})
+            self.assertFalse(d.allowed, technique)
+        # An allowance written under one spelling covers the others.
+        d = check_action("brute-force attack", "https://api.example.com/login",
+                         {"in_scope": ["*.example.com"],
+                          "allowed_techniques": ["brute forcing"]})
+        self.assertTrue(d.allowed); self.assertTrue(d.requires_approval)
+        # Banned under an alias spelling stays banned.
+        self.assertFalse(check_action(
+            "sql injection", rules={"banned_techniques": ["sqli"]}).allowed)
+
+    def test_approval_gate_aliases(self):
+        gate = ApprovalGate()
+        for action in ("public post", "Public-Post", "send email",
+                       "financial transaction", "submit a report",
+                       "use credentials"):
+            self.assertTrue(gate.needs_approval(action), action)
+        self.assertFalse(gate.needs_approval("read_file"))
+        req = gate.request("public-post", "draft")
+        self.assertEqual(req.action, "public_post")
+        self.assertTrue(gate.consume(req.token, "public post"))
+        self.assertFalse(gate.consume(req.token, "public_post"))
+
+    def test_scope_parser_recognises_alias_spellings(self):
+        from sentinel.scope_parse import parse_scope
+        parsed = parse_scope(
+            "Denial of service is prohibited. "
+            "Phishing is not allowed. "
+            "Brute-force attacks are explicitly allowed.\n"
+            "In scope:\n*.example.com\n")
+        self.assertIn("dos", parsed["banned_techniques"])
+        self.assertIn("social_engineering", parsed["banned_techniques"])
+        self.assertIn("brute_force", parsed["allowed_techniques"])
+        self.assertNotIn("dos", parsed["allowed_techniques"])

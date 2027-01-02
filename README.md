@@ -27,6 +27,9 @@ local SQLite memory, model keys from environment only, no telemetry, MIT licence
   allows (e.g. brute force) may run within limits with approval; banned or
   out-of-scope techniques are refused. Hard-banned: DoS, social engineering,
   other users' data, credential stuffing, payment-processor testing.
+  Technique names are canonicalised first, so alias spellings
+  ("denial of service", "DoS attack", "phishing", "brute-force attack")
+  cannot slip past the hard-ban / explicit-allow lists.
 - **Crypto & forensics** — hash identification, SHA/HMAC, base64/32/hex/url/rot13,
   XOR with your key, JWT decode (unverified, labelled), file hash/magic/entropy,
   strings extraction, log summary.
@@ -40,6 +43,7 @@ local SQLite memory, model keys from environment only, no telemetry, MIT licence
   APK/ZIP entries/DEX/native libs/certificates. 20 MB max.
 - **Approval gates** — public posts, external sends, financial, account changes,
   report submission and destructive actions need one-time expiring user approval.
+  Action names are canonicalised too ("public post" = `public_post`).
   Expired approvals are pruned and can never be approved; pending queue is capped.
 - **Audit hash-chain + structured logging** — every run/policy/approval outcome
   is appended to a tamper-evident SHA-256 hash chain (command content is hashed,

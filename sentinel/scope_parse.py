@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import re
 
-from .policy import HARD_BANNED, REQUIRES_EXPLICIT_ALLOW
+from .policy import HARD_BANNED, REQUIRES_EXPLICIT_ALLOW, TECHNIQUE_ALIASES
 
 _KNOWN_TECHNIQUES = sorted(
     HARD_BANNED | REQUIRES_EXPLICIT_ALLOW |
@@ -50,10 +50,18 @@ _NOT_HOSTS = re.compile(r"\.(md|txt|json|py|js|html|png|jpg|pdf|zip|com\.au)$",
 
 
 def _techniques_in(line_low: str) -> list[str]:
+    # Canonical names plus their common aliases ("denial of service"
+    # -> dos, "phishing" -> social_engineering), so a scope document
+    # using a plain-English spelling is classified, not missed.
+    spellings: dict[str, list[str]] = {t: [t] for t in _KNOWN_TECHNIQUES}
+    for alias, tech in TECHNIQUE_ALIASES.items():
+        spellings.setdefault(tech, []).append(alias)
     found = []
-    for tech in _KNOWN_TECHNIQUES:
-        for spelling in (tech, tech.replace("_", " "), tech.replace("_", "-")):
-            if re.search(rf"\b{re.escape(spelling)}\b", line_low):
+    for tech in sorted(spellings):
+        for name in spellings[tech]:
+            variants = (name, name.replace("_", " "), name.replace("_", "-"))
+            if any(re.search(rf"\b{re.escape(v)}s?\b", line_low)
+                   for v in variants):
                 found.append(tech)
                 break
     return found

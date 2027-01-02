@@ -1,11 +1,39 @@
 """Approval gates: public / financial / account / submit / destructive actions
 need a one-time, expiring approval from the user before execution."""
 from __future__ import annotations
-import secrets, time
+import re, secrets, time
 from dataclasses import dataclass, field
 
 GATED = {"public_post", "external_send", "financial", "account_change",
          "submit_report", "destructive", "credential_use"}
+
+# Same canonicalisation rule as the policy engine: "public post",
+# "Public-Post" and "public_post" are one gated action, so a spelling
+# variant can never slip past the approval gate.
+_ACTION_ALIASES = {
+    "public_posting": "public_post",
+    "post_publicly": "public_post",
+    "send_email": "external_send",
+    "send_message": "external_send",
+    "external_message": "external_send",
+    "financial_transaction": "financial",
+    "make_payment": "financial",
+    "payment": "financial",
+    "account_changes": "account_change",
+    "change_account": "account_change",
+    "report_submission": "submit_report",
+    "submit_a_report": "submit_report",
+    "destructive_action": "destructive",
+    "delete": "destructive",
+    "deletion": "destructive",
+    "use_credentials": "credential_use",
+    "use_credential": "credential_use",
+}
+
+def canonical_action(action: str) -> str:
+    name = re.sub(r"[^a-z0-9]+", "_", str(action).strip().lower()).strip("_")
+    name = re.sub(r"_+", "_", name)
+    return _ACTION_ALIASES.get(name, name)
 
 @dataclass
 class Approval:
@@ -32,7 +60,7 @@ class ApprovalGate:
             del self._pending[token]
 
     def needs_approval(self, action: str) -> bool:
-        return action in GATED
+        return canonical_action(action) in GATED
 
     def request(self, action: str, detail: str = "") -> Approval:
         if not isinstance(action, str) or not action.strip():
@@ -42,7 +70,7 @@ class ApprovalGate:
             raise ValueError(
                 f"too many pending approvals ({self.max_pending}); "
                 "approve or reject some first")
-        a = Approval(secrets.token_urlsafe(18), action.strip(),
+        a = Approval(secrets.token_urlsafe(18), canonical_action(action),
                      str(detail)[:500], time.time() + self.ttl)
         self._pending[a.token] = a; return a
 
@@ -81,6 +109,7 @@ class ApprovalGate:
     def consume(self, token: str, action: str) -> bool:
         self._prune()
         a = self._pending.get(token or "")
-        if not a or a.used or a.action != action or time.time() > a.expires:
+        if not a or a.used or a.action != canonical_action(action) \
+                or time.time() > a.expires:
             return False
         a.used = True; del self._pending[token]; return True

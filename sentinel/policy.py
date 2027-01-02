@@ -6,7 +6,7 @@ A banned or out-of-scope technique is refused with an allowed alternative.
 Hard-banned actions are never allowed, even if a config claims otherwise.
 """
 from __future__ import annotations
-import fnmatch
+import fnmatch, re
 from dataclasses import dataclass, field
 from urllib.parse import unquote, urlparse
 
@@ -16,7 +16,58 @@ HARD_BANNED = {"dos", "ddos", "social_engineering", "physical_attack",
 REQUIRES_EXPLICIT_ALLOW = {"brute_force", "password_spraying", "fuzzing",
                            "automated_scanning", "rate_limit_testing"}
 
-def _norm(s: str) -> str: return s.strip().lower().replace(" ", "_").replace("-", "_")
+# Common spellings of the same technique must canonicalise to one name
+# before any allow/ban comparison: otherwise "denial of service",
+# "DoS attack" or "brute-force attack" slip past the hard-ban and
+# explicit-allow lists that only contain "dos" / "brute_force".
+TECHNIQUE_ALIASES = {
+    "denial_of_service": "dos",
+    "distributed_denial_of_service": "ddos",
+    "phishing": "social_engineering",
+    "spear_phishing": "social_engineering",
+    "vishing": "social_engineering",
+    "smishing": "social_engineering",
+    "pretexting": "social_engineering",
+    "other_users_data": "access_other_users_data",
+    "other_user_data": "access_other_users_data",
+    "access_other_user_data": "access_other_users_data",
+    "accessing_other_users_data": "access_other_users_data",
+    "spamming": "spam",
+    "payment_processor": "payment_processor_testing",
+    "payment_testing": "payment_processor_testing",
+    "bruteforce": "brute_force",
+    "brute_forcing": "brute_force",
+    "password_brute_force": "brute_force",
+    "password_spray": "password_spraying",
+    "fuzz": "fuzzing",
+    "fuzz_testing": "fuzzing",
+    "automated_scan": "automated_scanning",
+    "automated_scanner": "automated_scanning",
+    "vulnerability_scan": "automated_scanning",
+    "vulnerability_scanning": "automated_scanning",
+    "rate_limit_test": "rate_limit_testing",
+    "sql_injection": "sqli",
+    "cross_site_scripting": "xss",
+    "server_side_request_forgery": "ssrf",
+    "cross_site_request_forgery": "csrf",
+    "remote_code_execution": "rce",
+    "xml_external_entity": "xxe",
+    "local_file_inclusion": "lfi",
+    "remote_file_inclusion": "rfi",
+    "insecure_direct_object_reference": "idor",
+}
+
+def canonical_technique(s: str) -> str:
+    """One canonical name per technique, whatever spelling was used."""
+    name = re.sub(r"[^a-z0-9]+", "_", str(s).strip().lower()).strip("_")
+    name = re.sub(r"_+", "_", name)
+    for suffix in ("_attacks", "_attack"):
+        if name.endswith(suffix):
+            name = name[: -len(suffix)]
+            break
+    return TECHNIQUE_ALIASES.get(name, name)
+
+def _norm(s: str) -> str: return canonical_technique(s)
 
 @dataclass
 class ProgramRules:
